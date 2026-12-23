@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ApexOS — Autonomous AI Company</title>
+<meta name="description" content="ApexOS Phase 1: founder-controlled company operating system with a real in-browser engine, local planner, orders, projects, QA, finance and audit log.">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="pinGate" class="pin-gate" role="dialog" aria-modal="true" aria-labelledby="pinTitle">
+  <div class="pin-card">
+    <div class="brand-mark" aria-hidden="true">A</div>
+    <h1 id="pinTitle">ApexOS</h1>
+    <p class="muted" id="pinSubtitle">Set a founder PIN to protect this local workspace.</p>
+    <form id="pinForm">
+      <label for="pinInput">Founder PIN (4–8 digits)</label>
+      <input id="pinInput" type="password" inputmode="numeric" autocomplete="current-password" maxlength="8" required>
+      <label for="pinConfirmWrap" id="pinConfirmLabel">Confirm PIN</label>
+      <input id="pinConfirm" type="password" inputmode="numeric" autocomplete="new-password" maxlength="8">
+      <p class="form-error" id="pinError" role="alert"></p>
+      <button class="btn btn-primary btn-block" type="submit" id="pinSubmit">Set PIN &amp; Enter</button>
+    </form>
+    <p class="fineprint">Local-only protection stored in this browser. Real authentication arrives with the Supabase backend phase — this PIN is not a server login.</p>
+  </div>
+</div>
+
+<div id="app" class="app" hidden>
+  <aside class="sidebar" id="sidebar" aria-label="Primary">
+    <div class="sidebar-brand">
+      <div class="brand-mark" aria-hidden="true">A</div>
+      <div><strong id="companyNameSide">ApexOS</strong><span>Autonomous AI Company</span></div>
+      <button class="icon-btn sidebar-close" id="sidebarClose" aria-label="Close menu">✕</button>
+    </div>
+    <nav class="nav" id="mainNav"></nav>
+    <div class="sidebar-foot">
+      <div class="engine-note"><span class="dot dot-amber"></span> Local engine active<br><small>LLM not connected</small></div>
+      <button class="btn btn-ghost btn-block" id="lockBtn" type="button">🔒 Lock workspace</button>
+    </div>
+  </aside>
+  <div class="scrim" id="scrim" hidden></div>
+
+  <div class="main-wrap">
+    <header class="topbar">
+      <button class="icon-btn" id="menuBtn" aria-label="Open menu">☰</button>
+      <div class="topbar-title"><h2 id="pageTitle">Overview</h2><p id="pageSub">Founder command center</p></div>
+      <div class="topbar-actions">
+        <span class="pill pill-amber" id="approvalPill" hidden></span>
+        <span class="pill" id="founderPill">Founder: Siddhesh</span>
+      </div>
+    </header>
+    <div class="honesty-bar">Local planner — connect LLM backend in Settings for true AI agents. Nothing here sends email, takes payment, or publishes without founder approval.</div>
+    <main id="viewRoot" class="view-root" tabindex="-1"></main>
+    <footer class="app-footer">ApexOS Phase 1 · Real in-browser engine · Data stored locally in your browser (apexos-v1) · Delivery = downloadable files + deploy instructions, pending founder publish.</footer>
+  </div>
+</div>
+
+<div id="modalRoot"></div>
+<div id="toastRoot" class="toast-root" aria-live="polite"></div>
+
+<script src="script.js" defer></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js" defer></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/ScrollTrigger.min.js" defer></script>
+<script src="gsap-enhance.js" defer></script>
+</body>
+</html>
