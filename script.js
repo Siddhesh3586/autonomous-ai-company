@@ -416,7 +416,7 @@ async function cloudPushState(){
   if(!(await ensureFreshSession())){setSyncPill("error");return;}
   setSyncPill("syncing");
   try{
-    var resp=await fetch(CFG.SUPABASE_URL.replace(/\/+$/,"")+"/rest/v1/company_state",{
+    var resp=await fetch(CFG.SUPABASE_URL.replace(/\/+$/,"")+"/rest/v1/company_state?on_conflict=user_id",{
       method:"POST",
       headers:authHeaders({"Prefer":"resolution=merge-duplicates,return=minimal"}),
       body:JSON.stringify({user_id:session.user.id,data:state,updated_at:state.updatedAt||nowISO()})});

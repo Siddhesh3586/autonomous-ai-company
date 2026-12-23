@@ -426,3 +426,10 @@ drop policy if exists company_state_update_own on public.company_state;
 create policy company_state_update_own on public.company_state
   for update to authenticated
   using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+-- API role grants (PostgREST needs these in addition to RLS policies)
+grant usage on schema public to anon, authenticated, service_role;
+grant select, insert, update, delete on public.company_state to authenticated;
+grant select on public.profiles, public.departments, public.employees, public.projects, public.orders, public.tasks, public.messages, public.approvals, public.research_reports to authenticated;
+grant all on all tables in schema public to service_role;
+grant all on all sequences in schema public to service_role;
