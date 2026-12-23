@@ -1,8 +1,10 @@
 "use strict";
-/* ApexOS Phase 1 — real in-browser company engine.
-   Honesty contract: the CEO planner is rule-based and local. No LLM is
-   connected, nothing is emailed / paid / published by this code, and a task
-   is only marked complete when a real output artifact has been generated. */
+/* ApexOS — autonomous AI company engine.
+   Phase 1: local PIN + rule-based local planner (labelled).
+   Phase 2 (config.js filled): Supabase login + cloud sync + real LLM
+   agents through the Cloudflare Worker. Nothing is emailed / paid /
+   published by this code, and a task is only marked complete when a
+   real output artifact exists. */
 (function () {
 
 /* ================= Pure engine (testable in Node via window.ApexEngine) ================= */
@@ -182,9 +184,22 @@ function deployInstructions(businessName){
   +"Before sharing with the client: open the live URL on a phone, check the contact number, and only then mark the order Delivered in ApexOS.";
 }
 
+function parsePlanTasks(text){
+  var m=String(text||"").match(/\{[\s\S]*"tasks"[\s\S]*\}/);
+  if(!m)return [];
+  try{
+    var parsed=JSON.parse(m[0]);
+    if(!Array.isArray(parsed.tasks))return [];
+    return parsed.tasks.filter(function(t){return t&&t.title;}).slice(0,12).map(function(t){
+      return {title:String(t.title).slice(0,160),department:String(t.department||"").slice(0,60),
+        description:String(t.description||"").slice(0,1200)};
+    });
+  }catch(e){return [];}
+}
+
 var ApexEngine={esc:esc,round2:round2,money:money,calcTotals:calcTotals,qaCheck:qaCheck,
   parseRequirements:parseRequirements,resolveColor:resolveColor,generateWebsite:generateWebsite,
-  planObjective:planObjective,isDelayed:isDelayed,deployInstructions:deployInstructions,DEPT_KEYWORDS:DEPT_KEYWORDS};
+  planObjective:planObjective,isDelayed:isDelayed,parsePlanTasks:parsePlanTasks,deployInstructions:deployInstructions,DEPT_KEYWORDS:DEPT_KEYWORDS};
 if(typeof window!=="undefined") window.ApexEngine=ApexEngine;
 if(typeof globalThis!=="undefined") globalThis.ApexEngine=ApexEngine;
 if(typeof document==="undefined") return; /* Node vm test: engine only */
@@ -253,7 +268,7 @@ function seedEmployees(){
 }
 function seedState(){
   var now=new Date().toISOString();
-  return {version:1,pinHash:null,
+  return {version:1,pinHash:null,updatedAt:now,ceoPlans:[],
     settings:{companyName:"ApexOS",founderName:"Siddhesh",backendUrl:"",backendKey:""},
     employees:seedEmployees(),tasks:[],projects:[],orders:[],customers:[],
     messages:[{id:"MSG-001",from:"Aarav Mehta (AI CEO)",to:"Founder Siddhesh",subject:"Welcome to ApexOS — setup complete",
@@ -267,10 +282,11 @@ function seedState(){
 var LS_KEY="apexos-v1";
 var state=null;
 function loadState(){
-  try{var raw=localStorage.getItem(LS_KEY); if(raw){var s=JSON.parse(raw); if(s&&s.version===1) return s;}}catch(e){}
+  try{var raw=localStorage.getItem(LS_KEY); if(raw){var s=JSON.parse(raw); if(s&&s.version===1) return ensureCompat(s);}}catch(e){}
   return seedState();
 }
-function save(){try{localStorage.setItem(LS_KEY,JSON.stringify(state));}catch(e){toast("Storage full — export company JSON from Settings.","err");}}
+function persistLocal(){try{localStorage.setItem(LS_KEY,JSON.stringify(state));}catch(e){toast("Storage full — export company JSON from Settings.","err");}}
+function save(){if(state)state.updatedAt=nowISO();persistLocal();scheduleCloudSync();}
 function uid(prefix,key){state.counters[key]=(state.counters[key]||0)+1;return prefix+"-"+String(state.counters[key]).padStart(3,"0");}
 function nowISO(){return new Date().toISOString();}
 function fmtDate(iso){if(!iso)return "—";var d=new Date(iso);return isNaN(d)?String(iso):d.toLocaleString("en-IN",{day:"numeric",month:"short",hour:"2-digit",minute:"2-digit"});}
@@ -310,6 +326,173 @@ function emptyState(title,sub){return '<div class="empty"><strong>'+esc(title)+"
 function delay(ms){return new Promise(function(r){setTimeout(r,ms);});}
 
 
+
+/* ================= Phase 2: Supabase auth + cloud sync + LLM backend =================
+   Active only when config.js provides SUPABASE_URL + publishable key
+   (auth/sync) and BACKEND_URL or Settings override (LLM agents).
+   Empty config = Phase 1 exactly: local PIN + local engine. */
+var CFG=(typeof window!=="undefined"&&window.APEX_CONFIG)||{};
+function supabaseConfigured(){return !!(CFG.SUPABASE_URL&&CFG.SUPABASE_PUBLISHABLE_KEY);}
+function backendUrl(){return ((state&&state.settings&&state.settings.backendUrl)||CFG.BACKEND_URL||"").replace(/\/+$/,"");}
+var session=null;
+try{session=JSON.parse(localStorage.getItem("apexos-session")||"null");}catch(e){session=null;}
+var syncState="local", syncTimer=null, suppressSync=false;
+function llmConnected(){return !!(backendUrl()&&session&&session.access_token);}
+function setSyncPill(txt){
+  syncState=txt;
+  var el=document.getElementById("syncPill"); if(!el)return;
+  el.hidden=!supabaseConfigured();
+  el.textContent=txt==="saved"?"☁ Saved":txt==="syncing"?"☁ Syncing…":txt==="offline"?"☁ Offline — will retry":txt==="error"?"☁ Sync error":"☁ Local only";
+}
+function persistSession(){
+  try{
+    if(session)localStorage.setItem("apexos-session",JSON.stringify(session));
+    else localStorage.removeItem("apexos-session");
+  }catch(e){}
+}
+function authHeaders(extra){
+  var h={"apikey":CFG.SUPABASE_PUBLISHABLE_KEY,"Content-Type":"application/json"};
+  if(session&&session.access_token)h["Authorization"]="Bearer "+session.access_token;
+  if(extra)for(var k in extra)h[k]=extra[k];
+  return h;
+}
+function friendlyAuthError(data,status){
+  var m=(data&&(data.msg||data.message||data.error_description||data.error))||"";
+  if(/invalid login credentials/i.test(m))return "Wrong email or password.";
+  if(/already registered/i.test(m))return "Account already exists — log in instead.";
+  if(/password/i.test(m)&&/6|short|weak/i.test(m))return "Password must be at least 6 characters.";
+  if(/email/i.test(m)&&/invalid|valid/i.test(m))return "Enter a valid email address.";
+  if(status===429)return "Too many attempts — wait a minute and try again.";
+  return m||("Request failed (HTTP "+status+"). Check your connection and try again.");
+}
+async function authRequest(path,body){
+  var resp=await fetch(CFG.SUPABASE_URL.replace(/\/+$/,"")+path,{
+    method:"POST",headers:{"apikey":CFG.SUPABASE_PUBLISHABLE_KEY,"Content-Type":"application/json"},
+    body:JSON.stringify(body)});
+  var data=null; try{data=await resp.json();}catch(e){}
+  if(!resp.ok)throw new Error(friendlyAuthError(data,resp.status));
+  return data;
+}
+function adoptSession(data){
+  if(data&&data.access_token){
+    session={access_token:data.access_token,refresh_token:data.refresh_token||"",
+      expires_at:Math.floor(Date.now()/1000)+(data.expires_in||3600),
+      user:data.user?{id:data.user.id,email:data.user.email}:null};
+    persistSession();
+  }
+  return session;
+}
+async function ensureFreshSession(){
+  if(!session||!supabaseConfigured())return false;
+  if(session.expires_at&&session.expires_at-Math.floor(Date.now()/1000)>120)return true;
+  if(!session.refresh_token){session=null;persistSession();return false;}
+  try{
+    var data=await authRequest("/auth/v1/token?grant_type=refresh_token",{refresh_token:session.refresh_token});
+    adoptSession(data); return !!session;
+  }catch(e){session=null;persistSession();return false;}
+}
+async function signOut(){
+  if(session&&supabaseConfigured()){
+    try{await fetch(CFG.SUPABASE_URL.replace(/\/+$/,"")+"/auth/v1/logout",{method:"POST",headers:authHeaders()});}catch(e){}
+  }
+  session=null; persistSession(); setSyncPill("local");
+}
+function ensureCompat(s){
+  if(!s||s.version!==1)return s;
+  s.settings=s.settings||{companyName:"ApexOS",founderName:"Siddhesh",backendUrl:"",backendKey:""};
+  if(!Array.isArray(s.ceoPlans))s.ceoPlans=[];
+  if(!s.updatedAt)s.updatedAt="";
+  return s;
+}
+async function cloudFetchState(){
+  var resp=await fetch(CFG.SUPABASE_URL.replace(/\/+$/,"")+"/rest/v1/company_state?select=data,updated_at&user_id=eq."+encodeURIComponent(session.user.id),
+    {headers:authHeaders()});
+  if(!resp.ok)throw new Error("Cloud fetch failed (HTTP "+resp.status+")");
+  var rows=await resp.json();
+  return rows&&rows.length?rows[0]:null;
+}
+async function cloudPushState(){
+  if(!session||!supabaseConfigured())return;
+  if(!(await ensureFreshSession())){setSyncPill("error");return;}
+  setSyncPill("syncing");
+  try{
+    var resp=await fetch(CFG.SUPABASE_URL.replace(/\/+$/,"")+"/rest/v1/company_state",{
+      method:"POST",
+      headers:authHeaders({"Prefer":"resolution=merge-duplicates,return=minimal"}),
+      body:JSON.stringify({user_id:session.user.id,data:state,updated_at:state.updatedAt||nowISO()})});
+    if(!resp.ok)throw new Error("HTTP "+resp.status);
+    setSyncPill("saved");
+  }catch(e){
+    setSyncPill(navigator.onLine===false?"offline":"error");
+  }
+}
+function scheduleCloudSync(){
+  if(suppressSync||!session||!supabaseConfigured())return;
+  setSyncPill("syncing");
+  clearTimeout(syncTimer);
+  syncTimer=setTimeout(cloudPushState,900);
+}
+/* On login: cloud wins if newer, else push local up. Applies immediately. */
+async function syncOnLogin(){
+  if(!session||!supabaseConfigured())return;
+  setSyncPill("syncing");
+  try{
+    if(!(await ensureFreshSession())){setSyncPill("error");return;}
+    var row=await cloudFetchState();
+    var localAt=state.updatedAt||"";
+    if(row&&row.data&&row.data.version===1&&(row.updated_at||"")>localAt){
+      var pin=state.pinHash;
+      suppressSync=true;
+      state=ensureCompat(row.data);
+      if(!state.pinHash&&pin)state.pinHash=pin;
+      persistLocal(); suppressSync=false;
+      setSyncPill("saved");
+      toast("Company data restored from cloud ☁");
+    }else{
+      await cloudPushState();
+    }
+    render();
+  }catch(e){
+    setSyncPill(navigator.onLine===false?"offline":"error");
+    toast("Cloud sync failed: "+e.message+" — local data is safe.","warn");
+  }
+}
+function companySummary(){
+  var k=kpis();
+  return "Company: "+state.settings.companyName+" · Founder: "+state.settings.founderName
+    +" · "+k.total+" AI employees, 8 departments · Tasks: "+k.pendingTasks+" pending, "+k.doneTasks+" completed, "+k.delayed+" delayed"
+    +" · Orders: "+state.orders.length+" · Active projects: "+k.activeProjects
+    +" · Approvals awaiting founder: "+k.awaiting
+    +" · Revenue "+money(k.revenue)+", expenses "+money(k.expenses)
+    +" · Departments: Website Development, Research & Innovation, Order & Sales, Quality Assurance, Marketing, Customer Support, Finance, Human Resources.";
+}
+/* Real LLM execution through the Cloudflare Worker. Throws honest errors. */
+async function backendExecute(role,prompt,context,employee){
+  if(!llmConnected())throw new Error("LLM backend not connected (login + backend URL required).");
+  if(!(await ensureFreshSession()))throw new Error("Session expired — log in again.");
+  var resp;
+  try{
+    resp=await fetch(backendUrl()+"/api/agents/execute",{
+      method:"POST",
+      headers:{"Content-Type":"application/json","Authorization":"Bearer "+session.access_token},
+      body:JSON.stringify({role:role,task:prompt,prompt:prompt,context:context||companySummary(),
+        employee:employee||{name:role==="ceo"?"AI CEO":role,title:role==="ceo"?"AI CEO":role}})});
+  }catch(e){throw new Error("Could not reach backend ("+e.message+").");}
+  var data=null; try{data=await resp.json();}catch(e){}
+  if(!resp.ok){
+    var msg=(data&&(data.message||data.error))||("HTTP "+resp.status);
+    if(resp.status===501)msg="Backend not configured yet — missing: "+((data&&data.missing)||[]).join(", ");
+    if(resp.status===429||/quota|rate/i.test(msg))msg="AI quota/rate limit reached — wait for reset or use the local planner. ("+msg+")";
+    throw new Error(msg);
+  }
+  if(!data||!data.output)throw new Error("Backend returned an empty result.");
+  return data; /* {output, model, usage} */
+}
+function assignForDept(dept){
+  var pool=state.employees.filter(function(e){return e.department===dept&&e.status!=="Paused";});
+  return pool.filter(function(e){return /Manager$/.test(e.title);})[0]||pool[0]||empByTitle("AI CEO");
+}
+
 /* ================= Task engine ================= */
 function createTask(opts){
   var t={id:uid("TSK","task"),title:opts.title,description:opts.description||"",department:opts.department||"",
@@ -331,15 +514,33 @@ function taskArtifact(task){
     +"Connect an LLM backend in Settings to upgrade this template output into true agent-generated work.\n\n"
     +"## Next step\nManager review, then founder approval if the next action is sensitive (delivery, invoice sending, publishing).";
 }
-async function executeTask(task){
+async function executeTask(task,forceLocal){
   if(task.status==="Completed") return task;
   var emp=task.assigneeId?empById(task.assigneeId):null;
   if(emp&&emp.status==="Paused"){toast(emp.name+" is paused — task stays pending.","warn");return task;}
   task.status="Running";
   if(emp){emp.status="Working";emp.currentTask=task.title;}
   save(); render();
-  await delay(650);
-  task.artifact=taskArtifact(task);
+  if(!forceLocal&&llmConnected()){
+    try{
+      var res=await backendExecute("employee",
+        "Execute this company task and produce the finished work artifact (ready for founder/manager review).\n\nTask: "+task.title+"\nDepartment: "+task.department+"\nBrief: "+(task.description||task.title),
+        companySummary(),
+        emp?{id:emp.id,name:emp.name,title:emp.title,responsibilities:emp.responsibilities}:null);
+      task.artifact="# Task Output — "+task.id+"\nTitle: "+task.title+"\nDepartment: "+task.department
+        +"\nAssignee: "+task.assigneeName+"\nGenerated: "+fmtDate(nowISO())+" by LLM ("+(res.model||"backend model")+") via ApexOS backend\n\n"+res.output;
+    }catch(err){
+      task.status="Error";
+      if(emp){emp.status="Idle";emp.currentTask="";}
+      audit(task.assigneeName,"Task execution failed",task.id+" — "+err.message);
+      save(); render();
+      toast("AI execution failed: "+err.message+" Use 'Run locally' on the task for the local engine.","err");
+      return task;
+    }
+  }else{
+    await delay(650);
+    task.artifact=taskArtifact(task);
+  }
   task.status="Completed"; task.completedAt=nowISO();
   if(emp){emp.status="Idle";emp.currentTask="";emp.history.unshift({taskId:task.id,title:task.title,result:"Completed",at:task.completedAt});recomputePerformance(emp);}
   audit(task.assigneeName,"Task completed",task.id+" — "+task.title);
@@ -500,7 +701,7 @@ var TABS=[
   ["settings","Company Settings","⚙","Backend, data & security"]
 ];
 var currentTab="overview";
-var ui={empSearch:"",empDept:"",empStatus:"",selectedProject:"",selectedOrder:"",msgFilter:""};
+var ui={empSearch:"",empDept:"",empStatus:"",selectedProject:"",selectedOrder:"",msgFilter:"",ceoFallbackObjective:"",ceoFallbackError:""};
 
 function kpis(){
   var emps=state.employees;
@@ -546,6 +747,7 @@ function taskListHTML(tasks,limit){
       return "<tr><td><strong>"+esc(t.title)+"</strong><br><span class='fineprint'>"+t.id+"</span></td><td>"+esc(t.assigneeName)+"</td><td>"+esc(t.department)+"</td><td>"
         +(t.deadline?esc(t.deadline)+(isDelayed(t)?' <span class="badge badge-red">Delayed</span>':""):"—")+"</td><td>"+badgeFor(t.status)+"</td><td>"
         +(t.status!=="Completed"?'<button class="btn btn-sm" data-action="run-task" data-id="'+t.id+'">Execute</button>':"")
+        +(t.status==="Error"?' <button class="btn btn-sm btn-ghost" data-action="run-task-local" data-id="'+t.id+'">Run locally</button>':"")
         +(t.artifact?' <button class="btn btn-sm btn-ghost" data-action="view-task" data-id="'+t.id+'">Output</button>':"")
         +"</td></tr>";
     }).join("")+"</tbody></table></div>";
@@ -581,7 +783,7 @@ function ceoReport(){
   if(!state.orders.length) recs.push("No orders yet. Create the first client order to start the website pipeline.");
   if(state.orders.some(function(o){return o.paymentStatus!=="Paid"&&o.status==="Delivered";})) recs.push("A delivered order is not fully paid — follow up on payment before new work for that client.");
   if(k.expenses>k.revenue&&k.expenses>0) recs.push("Expenses exceed revenue so far ("+money(k.expenses)+" vs "+money(k.revenue)+"). Review the finance ledger.");
-  if(!state.settings.backendUrl) recs.push("Backend not connected: agents run on the local rule-based engine. Add a backend URL in Settings for true AI agents.");
+  if(!backendUrl()) recs.push("Backend not connected: agents run on the local rule-based engine. Add a backend URL in Settings for true AI agents.");
   if(!recs.length) recs.push("Operations look healthy. Keep the pipeline moving and review approvals daily.");
   return {k:k,delayed:delayed,recs:recs};
 }
@@ -596,11 +798,22 @@ function viewCEO(){
       +'<button class="btn btn-primary btn-sm" data-action="execute-plan" data-id="'+pid+'">Execute plan</button></div>'
       +taskListHTML(ts)+"</div>";
   }).join(""):emptyState("No plans yet","Enter a founder objective above and the local planner will build a department plan.");
-  return '<div class="panel"><h3>AI CEO console</h3>'
-    +'<p class="small muted">Local planner — connect LLM backend in Settings for true AI agents. The planner matches your objective to departments, assigns available (non-paused) employees, sends hierarchy messages, and requests approval for sensitive steps.</p>'
+  var llm=llmConnected();
+  var fallbackHTML=ui.ceoFallbackObjective
+    ?'<div class="panel" style="border-color:rgba(245,158,11,.5)"><h3>AI CEO could not run</h3><p class="small muted">'+esc(ui.ceoFallbackError||"")+'</p><div class="btn-row"><button class="btn btn-primary" data-action="ceo-local-fallback">Use local planner instead (labelled)</button></div></div>'
+    :"";
+  var ceoPlansHTML=(state.ceoPlans&&state.ceoPlans.length)
+    ?'<div class="section-head"><h3>CEO plan artifacts (LLM)</h3></div><div class="stack">'
+      +state.ceoPlans.slice(0,3).map(function(cp){return '<div class="list-item"><strong>'+esc(cp.id)+" — "+esc(cp.objective.slice(0,90))+'</strong> <span class="muted small">'+fmtDate(cp.at)+" · "+esc(cp.model||"")+'</span><details><summary class="small">View plan</summary><pre class="artifact">'+esc(cp.plan)+"</pre></details></div>";}).join("")
+      +"</div>":"";
+  return fallbackHTML+'<div class="panel"><h3>AI CEO console '+(llm?'<span class="badge badge-green">LLM connected</span>':'<span class="badge badge-amber">Local planner (Phase 1)</span>')+'</h3>'
+    +'<p class="small muted">'+(llm
+      ?"AI CEO · LLM connected — objectives go to the real LLM through your Cloudflare Worker; the plan artifact and department tasks come from its response. Sensitive steps still need your approval."
+      :"Local planner — connect LLM backend in Settings for true AI agents. The planner matches your objective to departments, assigns available (non-paused) employees, sends hierarchy messages, and requests approval for sensitive steps.")+'</p>'
     +'<form id="ceoForm"><div class="field"><label for="ceoObjective">Founder objective / order brief</label>'
     +'<textarea id="ceoObjective" required placeholder="e.g. Build a website for Sharma Electronics, market the launch on social media, and prepare an invoice"></textarea></div>'
-    +'<div class="btn-row"><button class="btn btn-primary" type="submit">Create plan</button></div></form></div>'
+    +'<div class="btn-row"><button class="btn btn-primary" type="submit">'+(llm?"Ask AI CEO (LLM)":"Create plan")+'</button></div></form></div>'
+    +ceoPlansHTML
     +'<div class="section-head"><h3>Plans</h3></div><div class="stack">'+planHTML+"</div>"
     +'<div class="grid grid-2" style="margin-top:16px"><div class="panel"><h3>Daily executive report</h3>'
     +'<dl class="kv"><dt>Employees</dt><dd>'+k.total+" total · "+k.active+" active · "+k.working+' working</dd>'
@@ -987,8 +1200,13 @@ function viewSettings(){
   +'<div class="field"><label>Company name</label><input id="setCompany" value="'+esc(s.companyName)+'"></div>'
   +'<div class="field"><label>Founder name</label><input id="setFounder" value="'+esc(s.founderName)+'"></div>'
   +'</div><div class="btn-row"><button class="btn btn-primary" type="submit">Save company settings</button></div></form>'
-  +'<h4>Backend connection (Phase 2)</h4><p class="small muted">Connect an LLM/Supabase backend for true AI agents and real auth. Until then the local engine runs everything.</p>'
-  +'<form id="backendForm"><div class="field"><label>Backend URL</label><input id="setBackendUrl" placeholder="https://your-backend.example.com" value="'+esc(s.backendUrl)+'"></div>'
+  +'<h4>Backend connection (Phase 2)</h4><p class="small muted">'
+  +(supabaseConfigured()
+    ?"Supabase configured in config.js · "+(session?"logged in as "+esc(session.user&&session.user.email||"founder")+" · cloud sync on":"not logged in — log in from the lock screen for cloud sync")
+    :"Supabase not configured yet — fill config.js (SUPABASE_URL + publishable key) after creating the project. Local engine runs everything until then.")
+  +"<br>LLM agents: "+(llmConnected()?"connected via backend":"not connected (needs login + backend URL)")+'</p>'
+  +(session?'<div class="btn-row"><button class="btn btn-ghost" data-action="logout">Log out (local data stays)</button></div>':"")
+  +'<form id="backendForm"><div class="field"><label>Backend URL (override — blank uses config.js)</label><input id="setBackendUrl" placeholder="https://your-backend.example.com" value="'+esc(backendUrl())+'"></div>'
   +'<div class="field" style="margin-top:10px"><label>Publishable key</label><input id="setBackendKey" placeholder="Publishable / anon key only — never a secret key" value="'+esc(s.backendKey)+'"></div>'
   +'<div class="btn-row"><button class="btn" type="submit">Save backend settings</button>'
   +'<button class="btn btn-primary" type="button" data-action="test-connection">Test connection</button></div>'
@@ -1029,6 +1247,16 @@ function renderNav(){
   document.getElementById("founderPill").textContent="Founder: "+state.settings.founderName;
   var pill=document.getElementById("approvalPill");
   pill.hidden=!pending; pill.textContent=pending?pending+" approval(s) waiting":"";
+  var llm=llmConnected();
+  var note=document.getElementById("engineNote");
+  if(note)note.innerHTML=llm
+    ?'<span class="dot dot-green"></span> AI agents connected<br><small>LLM via Cloudflare Worker</small>'
+    :'<span class="dot dot-amber"></span> Local engine active<br><small>'+(supabaseConfigured()?"Log in + backend URL for LLM agents":"LLM not connected")+"</small>";
+  var bar=document.getElementById("honestyBar");
+  if(bar)bar.textContent=llm
+    ?"AI CEO · LLM connected — real model output via your backend. Nothing is emailed, paid, or published without founder approval."
+    :"Local planner — connect LLM backend in Settings for true AI agents. Nothing here sends email, takes payment, or publishes without founder approval.";
+  setSyncPill(session?"saved":"local");
 }
 function render(){
   if(!state) return;
@@ -1067,6 +1295,17 @@ async function handleAction(action,el,ev){
     return;
   }
   if(action==="run-task"){var t=state.tasks.filter(function(x){return x.id===id;})[0]; if(t)await executeTask(t); return;}
+  if(action==="run-task-local"){var tl=state.tasks.filter(function(x){return x.id===id;})[0]; if(tl){tl.status="Pending";await executeTask(tl,true);} return;}
+  if(action==="ceo-local-fallback"){
+    var obj=ui.ceoFallbackObjective; ui.ceoFallbackObjective=""; ui.ceoFallbackError="";
+    if(obj)createLocalPlan(obj);
+    return;
+  }
+  if(action==="logout"){
+    audit("Founder","Logged out","Cloud session ended; local data kept");
+    await signOut(); save(); render(); toast("Logged out. Local company data stays on this device.");
+    return;
+  }
   if(action==="view-task"){var t2=state.tasks.filter(function(x){return x.id===id;})[0];
     if(t2)openModal(t2.id+" output",'<pre class="artifact">'+esc(t2.artifact||"No artifact yet.")+"</pre>"); return;}
   if(action==="execute-plan"){
@@ -1286,7 +1525,7 @@ async function handleAction(action,el,ev){
     audit("Founder","Company JSON exported","");save();toast("Company JSON exported.");return;
   }
   if(action==="test-connection"){
-    var url=(document.getElementById("setBackendUrl").value||"").trim().replace(/\/+$/,"");
+    var url=((document.getElementById("setBackendUrl").value||"").trim()||backendUrl()).replace(/\/+$/,"");
     var out=document.getElementById("connResult");
     if(!url){out.textContent="Enter a backend URL first.";return;}
     out.textContent="Testing "+url+"/health …";
@@ -1316,11 +1555,7 @@ async function handleAction(action,el,ev){
 
 /* ================= Forms ================= */
 function val(id){var el=document.getElementById(id);return el?el.value.trim():"";}
-function bindForms(){
-  var f;
-  f=document.getElementById("ceoForm");
-  if(f)f.addEventListener("submit",function(ev){ev.preventDefault();
-    var objective=val("ceoObjective"); if(!objective)return;
+function createLocalPlan(objective){
     var plan=planObjective(objective,state.employees);
     var planId=uid("PLN","plan");
     var ceo=empByTitle("AI CEO");
@@ -1342,6 +1577,55 @@ function bindForms(){
         "The objective mentions delivery/publishing/invoicing/sending. Those steps need your approval before anyone proceeds. Objective: "+objective,planId);
     audit("AI CEO","Plan created",planId+" — "+plan.tasks.length+" tasks across "+plan.departments.join(", "));
     save();render();toast("Plan "+planId+" created with "+plan.tasks.length+" task(s). Execute it when ready.");
+}
+function bindForms(){
+  var f;
+  f=document.getElementById("ceoForm");
+  if(f)f.addEventListener("submit",async function(ev){ev.preventDefault();
+    var objective=val("ceoObjective"); if(!objective)return;
+    if(llmConnected()){
+      var btn=f.querySelector('button[type="submit"]');
+      if(btn){btn.disabled=true;btn.textContent="AI CEO is planning…";}
+      try{
+        var ceoEmp=empByTitle("AI CEO");
+        var res=await backendExecute("ceo",
+          "You are the AI CEO. Founder objective: "+objective
+          +"\n\nWrite a short executive plan, then end with a JSON block exactly like "
+          +'{\"tasks\":[{\"title\":\"...\",\"department\":\"Website Development\",\"description\":\"...\"}]} '
+          +"listing 3-8 concrete department tasks. Department must be one of: Website Development, Research & Innovation, Order & Sales, Quality Assurance, Marketing, Customer Support, Finance, Human Resources. "
+          +"Never claim anything was sent, published or paid; sensitive steps need founder approval.",
+          companySummary(),
+          ceoEmp?{id:ceoEmp.id,name:ceoEmp.name,title:ceoEmp.title,responsibilities:ceoEmp.responsibilities}:null);
+        var planId=uid("PLN","plan");
+        state.ceoPlans.unshift({id:planId,objective:objective,plan:res.output,model:res.model||"",at:nowISO()});
+        var parsed=parsePlanTasks(res.output);
+        sendMessage("Founder "+state.settings.founderName,ceoEmp?ceoEmp.name+" (AI CEO)":"AI CEO",
+          "Objective: "+objective.slice(0,80),objective,"Founder objective","LLM plan "+planId+" created");
+        sendMessage(ceoEmp?ceoEmp.name+" (AI CEO)":"AI CEO","Founder "+state.settings.founderName,
+          "Plan "+planId+" ready ("+(res.model||"LLM")+")",res.output,"Founder objective",
+          parsed.length?parsed.length+" department task(s) created":"Plan artifact stored; no structured tasks parsed");
+        parsed.forEach(function(pt){
+          var assignee=assignForDept(pt.department);
+          createTask({title:pt.title,description:pt.description+"\n\nObjective: "+objective,
+            department:pt.department,assigneeId:assignee?assignee.id:null,
+            assigneeName:assignee?assignee.name:"Unassigned",planId:planId});
+        });
+        if(/deliver|publish|invoice|send|payment|deploy/i.test(objective))
+          requestApproval("sensitive-plan","Sensitive steps in LLM plan "+planId,
+            "The objective mentions delivery/publishing/invoicing/sending. Those steps need your approval. Objective: "+objective,planId);
+        audit("AI CEO","LLM plan created",planId+" — "+parsed.length+" tasks ("+(res.model||"LLM")+")");
+        ui.ceoFallbackObjective=""; ui.ceoFallbackError="";
+        save();render();
+        toast("AI CEO plan "+planId+" ready"+(parsed.length?" with "+parsed.length+" task(s).":"."));
+      }catch(err){
+        ui.ceoFallbackObjective=objective; ui.ceoFallbackError=err.message;
+        audit("AI CEO","LLM plan failed",err.message);
+        save();render();
+        toast("AI CEO failed: "+err.message,"err");
+      }
+      return;
+    }
+    createLocalPlan(objective);
   });
   f=document.getElementById("msgForm");
   if(f)f.addEventListener("submit",function(ev){ev.preventDefault();
@@ -1444,7 +1728,7 @@ function bindForms(){
     state.settings.backendUrl=val("setBackendUrl");
     state.settings.backendKey=val("setBackendKey");
     audit("Founder","Backend settings saved",state.settings.backendUrl||"(cleared)");
-    save();toast("Backend settings saved locally.");
+    save();render();toast("Backend settings saved.");
   });
   f=document.getElementById("pinChangeForm");
   if(f)f.addEventListener("submit",function(ev){ev.preventDefault();
@@ -1462,7 +1746,7 @@ function bindForms(){
       try{
         var data=JSON.parse(String(reader.result));
         if(!data||data.version!==1||!Array.isArray(data.employees))throw new Error("Not an ApexOS v1 export");
-        state=data; audit("Founder","Company JSON imported",file.name);
+        state=ensureCompat(data); audit("Founder","Company JSON imported",file.name);
         save();render();toast("Company data imported.");
       }catch(err){toast("Import failed: "+err.message,"err");}
     };
@@ -1476,23 +1760,47 @@ function hashPin(pin){
   for(var i=0;i<s.length;i++)h=((h<<5)+h+s.charCodeAt(i))>>>0;
   return "h"+h.toString(36);
 }
-function lockWorkspace(){
+async function lockWorkspace(){
   try{sessionStorage.removeItem("apexos-unlocked");}catch(e){}
+  if(session){audit("Founder","Locked workspace","Cloud session signed out; local data kept");persistLocal();await signOut();}
   document.getElementById("app").hidden=true;
   showPinGate();
+}
+var gateMode="pin"; /* "auth" | "pin" */
+function setGateMode(mode){
+  gateMode=mode;
+  var auth=document.getElementById("authForm"),pin=document.getElementById("pinForm"),
+      toggle=document.getElementById("gateToggle"),fine=document.getElementById("gateFineprint");
+  if(mode==="auth"){
+    auth.hidden=false; pin.hidden=true; toggle.hidden=false;
+    toggle.textContent="Use local PIN instead (offline mode)";
+    document.getElementById("pinSubtitle").textContent="Log in to sync your company across devices and enable AI agents.";
+    fine.textContent="Secure login via Supabase. Your company data syncs to your cloud database; local copy stays as offline backup.";
+    setTimeout(function(){document.getElementById("authEmail").focus();},50);
+  }else{
+    auth.hidden=true; pin.hidden=false;
+    toggle.hidden=!supabaseConfigured();
+    toggle.textContent="Use email login instead (cloud sync)";
+    var isSet=!!state.pinHash;
+    document.getElementById("pinSubtitle").textContent=isSet
+      ?"Enter your founder PIN to unlock this local workspace."
+      :"Set a founder PIN to protect this local workspace.";
+    fine.textContent=supabaseConfigured()
+      ?"Offline mode: local PIN only, no cloud sync until you log in."
+      :"Local-only protection stored in this browser (Phase 1). This PIN is not a server login.";
+    setTimeout(function(){document.getElementById("pinInput").focus();},50);
+  }
 }
 function showPinGate(){
   var gate=document.getElementById("pinGate"); gate.style.display="grid";
   var isSet=!!state.pinHash;
-  document.getElementById("pinSubtitle").textContent=isSet
-    ?"Enter your founder PIN to unlock this local workspace."
-    :"Set a founder PIN to protect this local workspace.";
   document.getElementById("pinSubmit").textContent=isSet?"Unlock":"Set PIN & Enter";
   document.getElementById("pinConfirm").style.display=isSet?"none":"";
   document.getElementById("pinConfirmLabel").style.display=isSet?"none":"";
   document.getElementById("pinError").textContent="";
   document.getElementById("pinInput").value="";
-  setTimeout(function(){document.getElementById("pinInput").focus();},50);
+  var ae=document.getElementById("authError"); if(ae)ae.textContent="";
+  setGateMode(supabaseConfigured()?"auth":"pin");
 }
 function unlock(){
   try{sessionStorage.setItem("apexos-unlocked","1");}catch(e){}
@@ -1503,7 +1811,49 @@ function unlock(){
 
 /* ================= Init ================= */
 function init(){
-  state=loadState(); save();
+  state=loadState(); persistLocal();
+  document.getElementById("gateToggle").addEventListener("click",function(){
+    setGateMode(gateMode==="auth"?"pin":"auth");
+  });
+  async function authFlow(kind){
+    var email=document.getElementById("authEmail").value.trim();
+    var pass=document.getElementById("authPassword").value;
+    var err=document.getElementById("authError");
+    var btn=document.getElementById("authSubmit");
+    err.textContent="";
+    if(!email){err.textContent="Enter your email.";return;}
+    if(kind!=="forgot"&&pass.length<6){err.textContent="Password must be at least 6 characters.";return;}
+    btn.disabled=true; btn.textContent="Please wait…";
+    try{
+      if(kind==="forgot"){
+        await authRequest("/auth/v1/recover",{email:email});
+        err.textContent="Password reset email sent — check your inbox.";
+      }else if(kind==="signup"){
+        var data=await authRequest("/auth/v1/signup",{email:email,password:pass});
+        if(data&&data.access_token){
+          adoptSession(data);
+          audit("Founder","Account created + logged in",email);
+          document.getElementById("authPassword").value="";
+          unlock(); await syncOnLogin();
+          toast("Welcome, Founder — company synced ☁");
+        }else{
+          err.textContent="Account created. Confirm your email, then log in.";
+        }
+      }else{
+        var d2=await authRequest("/auth/v1/token?grant_type=password",{email:email,password:pass});
+        adoptSession(d2);
+        audit("Founder","Logged in",email);
+        document.getElementById("authPassword").value="";
+        unlock(); await syncOnLogin();
+        toast("Welcome back, Founder ☁");
+      }
+    }catch(e){err.textContent=e.message;}
+    btn.disabled=false; btn.textContent="Log in";
+  }
+  document.getElementById("authForm").addEventListener("submit",function(ev){ev.preventDefault();authFlow("login");});
+  document.getElementById("authSignup").addEventListener("click",function(){authFlow("signup");});
+  document.getElementById("authForgot").addEventListener("click",function(){authFlow("forgot");});
+  window.addEventListener("online",function(){if(session&&(syncState==="offline"||syncState==="error"))cloudPushState();});
   document.getElementById("pinForm").addEventListener("submit",function(ev){
     ev.preventDefault();
     var pin=document.getElementById("pinInput").value.trim();
@@ -1535,7 +1885,14 @@ function init(){
   document.addEventListener("keydown",function(ev){if(ev.key==="Escape")closeModal();});
   var unlocked=false;
   try{unlocked=sessionStorage.getItem("apexos-unlocked")==="1";}catch(e){}
-  if(state.pinHash&&unlocked) unlock(); else showPinGate();
+  if(supabaseConfigured()&&session){
+    ensureFreshSession().then(function(ok){
+      if(ok){unlock();syncOnLogin();}
+      else if(state.pinHash&&unlocked)unlock();
+      else showPinGate();
+    });
+  }
+  else if(state.pinHash&&unlocked) unlock(); else showPinGate();
 }
 if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",init);else init();
 

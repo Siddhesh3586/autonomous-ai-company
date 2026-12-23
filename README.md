@@ -77,7 +77,7 @@ Phase 1 (now)                          Phase 2+ (backend-ready, in this repo)
 | Phase | Scope | Status |
 |---|---|---|
 | 1 | In-browser company OS: org, tasks, orders, approvals, finance, research, local planner, artifacts, localStorage | **Built** |
-| 2 | Backend connect: Supabase auth + database, Worker deployed, real LLM agent execution, cloud sync | Backend-ready (`worker.js`, `schema.sql`) — needs founder-approved accounts/keys |
+| 2 | Backend connect: Supabase auth + database, Worker deployed, real LLM agent execution, cloud sync | Code ready (`config.js`, `wrangler.toml`, `worker.js`, `schema.sql`) — founder approved accounts 2026-12-23; fill `config.js` after deploy |
 | 3 | Multi-agent orchestration: manager delegates to specialists, agent-to-agent messages, retries, execution budgets | Planned |
 | 4 | Tools & integrations: web research, file generation, email/WhatsApp drafts with approval, calendar | Planned |
 | 5 | Client portal & payments: order intake form, status page, invoices, payment links | Planned |
@@ -86,43 +86,99 @@ Phase 1 (now)                          Phase 2+ (backend-ready, in this repo)
 
 ## Backend setup (Phase 2)
 
-> Requires founder approval before creating any account or key.
-> Until this is done, ApexOS stays fully functional in Phase 1 mode.
+> Founder approved free Supabase + Cloudflare + Gemini accounts on
+> 2026-12-23. Until the three values in `config.js` are filled,
+> ApexOS stays fully functional in Phase 1 mode (local PIN + local
+> planner). Filling them turns on: email login, cloud sync of the
+> whole company (`company_state` table), and real LLM agents.
 
-1. **Supabase project** — create a project, then run `schema.sql`
-   in the SQL editor. Create your founder user under Authentication,
-   then insert their profile row (see the header of `schema.sql`):
-   `insert into public.profiles (id, role, display_name) values ('<uuid>', 'founder', 'Founder');`
-2. **Deploy the Worker** — with [Wrangler](https://developers.cloudflare.com/workers/wrangler/):
-   ```bash
-   wrangler deploy worker.js --name apexos-worker
-   ```
-3. **Set environment variables** (secrets, never committed):
-   ```bash
-   wrangler secret put SUPABASE_URL           # https://<ref>.supabase.co
-   wrangler secret put SUPABASE_SERVICE_KEY   # service-role key, server-side only
-   wrangler secret put LLM_API_KEY            # your LLM provider key
-   # optional: LLM_MODEL (default gpt-4o-mini), LLM_BASE_URL,
-   # ALLOWED_ORIGIN (set to the site origin), MAX_OUTPUT_TOKENS, LLM_TIMEOUT_MS
-   ```
-4. **Verify** — `GET https://<worker>/health` should report
-   `configured: { supabase: true, llm: true }`. Unconfigured
-   endpoints honestly return `501 not_configured` with the missing
-   variable names.
-5. **Connect in Settings** — paste the Worker URL into ApexOS
-   Settings and sign in with your Supabase account. Agent execution
-   then runs through the Worker; the LLM key never reaches the browser.
+### 1. Supabase (database + login) — free
+1. Create project `apexos-company-os` (Mumbai / ap-south-1) in the
+   existing org — free plan allows 2 active projects.
+2. SQL editor → paste and run `schema.sql` (12 tables incl.
+   `company_state`, RLS on all).
+3. Authentication → Email provider on. For instant signup, turn
+   **Confirm email OFF** (same as PyForge); otherwise users must
+   confirm before first login.
+4. Authentication → URL configuration: Site URL
+   `https://siddhesh3586.github.io/autonomous-ai-company/` and add
+   the same to Redirect URLs.
+5. Create the founder account from the ApexOS login screen
+   ("Create account"), then in SQL editor make it founder:
+   `insert into public.profiles (id, role, display_name) select id, 'founder', 'Siddhesh' from auth.users where email = '<founder-email>' on conflict (id) do update set role = 'founder';`
+6. Project Settings → API: copy **Project URL** and the
+   **publishable key** into `config.js` (`SUPABASE_URL`,
+   `SUPABASE_PUBLISHABLE_KEY`). The publishable key is public-safe
+   (RLS protects data). The **service-role key** goes only into
+   Cloudflare secrets (step 3) — never into this repo or chat.
+
+### 2. Gemini API key (the AI brain) — free
+1. Google AI Studio → API keys → create key with the founder's
+   Google account (no card for the free tier).
+2. Note the current free model name shown there; default in
+   `wrangler.toml` is `gemini-2.5-flash-lite` — update `LLM_MODEL`
+   if AI Studio shows a different free model.
+3. The key is pasted **only** into Cloudflare secrets. Free-tier
+   daily quota is limited; ApexOS shows an honest quota error and
+   offers the local planner instead of faking output. Note:
+   Gemini free-tier content may be used by Google to improve its
+   products — do not send customer secrets through agents.
+
+### 3. Cloudflare Worker (backend API) — free
+1. Cloudflare dashboard → Workers & Pages → Create → **Connect to
+   Git** (Workers Builds) → select this repo, root directory =
+   repo root (where `wrangler.toml` lives), deploy command:
+   `npx wrangler deploy`. Worker name: `apexos-api`.
+   (Or locally: `npx wrangler deploy`.)
+2. Worker → Settings → Variables and Secrets → add secrets:
+   `SUPABASE_URL`, `SUPABASE_SERVICE_KEY` (service-role),
+   `LLM_API_KEY` (Gemini). `LLM_BASE_URL`, `LLM_MODEL` and
+   `ALLOWED_ORIGIN` already come from `wrangler.toml` [vars].
+3. Cron trigger `30 3 * * *` UTC (09:00 IST daily) is in
+   `wrangler.toml`: Supabase keep-alive ping (free projects pause
+   after ~1 week idle) + overdue-task audit entry.
+4. Verify: `GET https://apexos-api.<account>.workers.dev/health`
+   → `configured: { supabase: true, llm: true }`. Unconfigured
+   endpoints honestly return `501 not_configured` + missing names.
+5. Put the Worker URL into `config.js` as `BACKEND_URL` and
+   republish the site. (A per-device override also exists in
+   ApexOS Settings.)
+
+### How Phase 2 behaves in the app
+- Login screen becomes email/password (+ signup + forgot), with
+  "Use local PIN instead (offline mode)" fallback. Locking signs
+  out the cloud session; local data stays.
+- On login the company syncs via `company_state` (newer wins),
+  then every change debounce-syncs; topbar pill shows
+  Saved / Syncing / Offline / Error.
+- AI CEO objectives and employee Execute call
+  `POST {BACKEND_URL}/api/agents/execute` with the user JWT
+  (`{role, task, context}`); CEO plan artifact + parsed department
+  tasks are stored. Any failure/quota shows the real error and a
+  labelled local-planner fallback — never fake AI output.
+- Labels switch to "AI CEO · LLM connected" only when logged in
+  with a backend URL set.
 
 ### Worker API
 
 | Route | Who | Purpose |
 |---|---|---|
-| `GET /health` | anyone | service + configured flags |
-| `POST /api/agents/execute` | signed-in | run one employee-agent LLM call (token cap + timeout; sensitive `action_type` needs an approved `approval_id`) |
+| `GET /health` | anyone | service + configured flags + model |
+| `POST /api/agents/execute` | signed-in | one LLM agent call `{role, task, context, employee?}` (token cap + timeout; sensitive `action_type` needs approved `approval_id`) |
 | `POST /api/tasks` · `GET /api/tasks` | signed-in | create / list tasks |
 | `POST /api/approvals/:id/decide` | **founder only** | approve/reject a pending approval |
 | `POST /api/orders` | signed-in | create an order |
 | `GET /api/reports/daily` | signed-in | aggregate counts for today (UTC) |
+| cron `30 3 * * *` | system | keep-alive + overdue check → audit log |
+
+### Free-tier limits (checked 2026-12-23)
+- Supabase free: 2 active projects, 500 MB DB each, pauses after
+  ~1 week idle (cron ping mitigates), no automatic backups —
+  keep exporting company JSON weekly.
+- Cloudflare Workers free: 100,000 requests/day, 10 ms CPU per
+  request (waiting on LLM/DB does not count) — far above need.
+- Gemini free: daily request/token caps per model (shown in AI
+  Studio); queue honestly when exhausted.
 
 ## Security notes
 
@@ -139,8 +195,8 @@ Phase 1 (now)                          Phase 2+ (backend-ready, in this repo)
 - **Audit trail.** Every Worker mutation writes to `audit_logs`.
 - **Execution limits.** Per-call max-token cap, LLM timeout, and a
   64 KiB request-body cap bound cost and abuse.
-- Set `ALLOWED_ORIGIN` to your site's origin in production instead
-  of the default `*`.
+- CORS defaults to `https://siddhesh3586.github.io`
+  (`ALLOWED_ORIGIN` in `wrangler.toml`).
 
 ## Limitations (plainly)
 

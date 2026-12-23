@@ -1,0 +1,22 @@
+# ApexOS API — Cloudflare Worker (Phase 2)
+# Deploy: Cloudflare dashboard → Workers & Pages → Create → connect the
+# GitHub repo (Workers Builds), root directory = this folder, deploy
+# command = npx wrangler deploy. Or locally: npx wrangler deploy
+#
+# Secrets (set in Cloudflare dashboard → Worker → Settings → Variables
+# and Secrets, or `npx wrangler secret put <NAME>` — NEVER in this file):
+#   SUPABASE_URL, SUPABASE_SERVICE_KEY, LLM_API_KEY
+name = "apexos-api"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+# Daily 09:00 IST (03:30 UTC): Supabase keep-alive ping + deadline check.
+[triggers]
+crons = ["30 3 * * *"]
+
+[vars]
+# Gemini via its OpenAI-compatible endpoint. Verify the current free
+# model name in Google AI Studio before relying on this default.
+LLM_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+LLM_MODEL = "gemini-2.5-flash-lite"
+ALLOWED_ORIGIN = "https://siddhesh3586.github.io"

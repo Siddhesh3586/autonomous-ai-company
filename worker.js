@@ -3,8 +3,9 @@
  * =====================================================================
  *
  * Phase 1 of ApexOS runs entirely in the browser (local planner +
- * localStorage, clearly labelled). This Worker is the BACKEND-READY
- * layer for Phase 2+: it is NOT deployed yet and holds NO secrets.
+ * localStorage, clearly labelled). Phase 2 deploys this Worker
+ * (wrangler.toml, name "apexos-api") for real LLM agent execution.
+ * It holds NO secrets in code — all keys are Worker secrets.
  *
  * Environment variables (set with `wrangler secret put <NAME>` or in
  * the Cloudflare dashboard — never commit real values to this repo):
@@ -12,12 +13,14 @@
  *   SUPABASE_URL          e.g. https://<project-ref>.supabase.co
  *   SUPABASE_SERVICE_KEY  Supabase service-role key (server-side only;
  *                         bypasses RLS — treat like a root password)
- *   LLM_API_KEY           API key for an OpenAI-compatible LLM provider
- *   LLM_MODEL             optional, default "gpt-4o-mini"
- *   LLM_BASE_URL          optional, default "https://api.openai.com/v1"
- *                         (any OpenAI-compatible /chat/completions API)
- *   ALLOWED_ORIGIN        optional CORS origin, default "*"
- *                         (set to the site origin in production)
+ *   LLM_API_KEY           Gemini API key (Google AI Studio), or any
+ *                         OpenAI-compatible provider key
+ *   LLM_MODEL             optional, default "gemini-2.5-flash-lite"
+ *                         (verify current free model name in AI Studio)
+ *   LLM_BASE_URL          optional, default Gemini OpenAI-compatible:
+ *                         "https://generativelanguage.googleapis.com/v1beta/openai"
+ *   ALLOWED_ORIGIN        optional CORS origin, default
+ *                         "https://siddhesh3586.github.io"
  *   MAX_OUTPUT_TOKENS     optional hard cap per execution, default 2000
  *   LLM_TIMEOUT_MS        optional LLM call timeout, default 30000
  *
@@ -65,7 +68,7 @@ const MAX_BODY_BYTES = 64 * 1024; // 64 KiB request-body cap
 
 function corsHeaders(env) {
   return {
-    "Access-Control-Allow-Origin": env.ALLOWED_ORIGIN || "*",
+    "Access-Control-Allow-Origin": env.ALLOWED_ORIGIN || "https://siddhesh3586.github.io",
     "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization",
     "Access-Control-Max-Age": "86400",
@@ -320,9 +323,9 @@ function handleHealth(env) {
   return json(env, 200, {
     ok: true,
     service: SERVICE,
-    phase: "backend-ready (Phase 2+); Phase 1 runs in-browser",
+    phase: "Phase 2 backend (LLM agents + cron); frontend falls back to Phase 1 local engine when unconfigured",
     configured,
-    model: env.LLM_MODEL || "gpt-4o-mini",
+    model: env.LLM_MODEL || "gemini-2.5-flash-lite",
     time: new Date().toISOString(),
   });
 }
@@ -346,8 +349,13 @@ async function handleExecute(request, env) {
   const auth = await authenticate(request, env);
   const body = await readJsonBody(request);
 
-  const prompt = requireString(body, "prompt", { max: 12000 });
-  const employee = body.employee && typeof body.employee === "object" ? body.employee : {};
+  const prompt = requireString(
+    { prompt: body.prompt || body.task }, "prompt", { max: 12000 });
+  const employee = body.employee && typeof body.employee === "object"
+    ? body.employee
+    : body.role === "ceo"
+      ? { name: "AI CEO", title: "Chief Executive Officer" }
+      : {};
   const employeeId = optionalString(employee, "id", { max: 64 });
   const actionType = optionalString(body, "action_type", { max: 64 }) || "execute";
   const approvalId = optionalString(body, "approval_id", { max: 64 });
@@ -374,8 +382,8 @@ async function handleExecute(request, env) {
   const requested = Number(body.max_tokens) || 800;
   const maxTokens = Math.min(Math.max(1, requested), cap);
   const timeoutMs = Math.max(1000, Number(env.LLM_TIMEOUT_MS) || 30000);
-  const model = env.LLM_MODEL || "gpt-4o-mini";
-  const baseUrl = (env.LLM_BASE_URL || "https://api.openai.com/v1").replace(/\/$/, "");
+  const model = env.LLM_MODEL || "gemini-2.5-flash-lite";
+  const baseUrl = (env.LLM_BASE_URL || "https://generativelanguage.googleapis.com/v1beta/openai").replace(/\/$/, "");
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -643,10 +651,52 @@ async function handleDailyReport(request, env) {
 }
 
 // ---------------------------------------------------------------------
+// Scheduled (cron 30 3 * * * UTC = 09:00 IST daily, see wrangler.toml)
+// Best-effort: Supabase keep-alive ping (free projects pause after
+// ~1 week idle) + overdue-task count written to audit_logs.
+// Never fabricates a report: if Supabase is unconfigured/unreachable
+// it simply logs and returns.
+// ---------------------------------------------------------------------
+
+async function handleScheduled(env) {
+  if (missingEnv(env, ["SUPABASE_URL", "SUPABASE_SERVICE_KEY"]).length) {
+    console.log("scheduled: Supabase not configured, skipping");
+    return;
+  }
+  try {
+    // Keep-alive: any authenticated REST read counts as activity.
+    await supabaseRest(env, "departments?select=id&limit=1");
+    const today = new Date().toISOString().slice(0, 10);
+    let overdue = null;
+    try {
+      overdue = await supabaseCount(
+        env, "tasks",
+        `deadline=lt.${today}&status=not.in.(done,cancelled)`,
+      );
+    } catch (e) {
+      console.log("scheduled: deadline check failed:", e.message);
+    }
+    await writeAudit(env, {
+      actorId: null,
+      actorRole: "system",
+      action: "cron.daily",
+      entityType: "system",
+      entityId: null,
+      detail: { keepalive: "ok", overdue_tasks: overdue, date: today },
+    });
+  } catch (e) {
+    console.log("scheduled: failed:", e.message);
+  }
+}
+
+// ---------------------------------------------------------------------
 // Router
 // ---------------------------------------------------------------------
 
 export default {
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(handleScheduled(env));
+  },
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, "") || "/";

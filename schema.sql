@@ -400,3 +400,29 @@ update public.departments set head_id = 'EMP-005' where id = 'DEPT-FIN';
 update public.departments set head_id = 'EMP-006' where id = 'DEPT-RES';
 update public.departments set head_id = 'EMP-007' where id = 'DEPT-DES';
 update public.departments set head_id = 'EMP-008' where id = 'DEPT-SALES';
+
+-- ---------------------------------------------------------------------
+-- company_state — Phase 2 cloud sync snapshot (one row per founder).
+-- The frontend stores its whole apexos-v1 state as JSON here so the
+-- same company appears on every device after login. RLS: own row only.
+-- ---------------------------------------------------------------------
+create table if not exists public.company_state (
+  user_id    uuid primary key references auth.users (id) on delete cascade,
+  data       jsonb not null default '{}'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.company_state enable row level security;
+
+drop policy if exists company_state_select_own on public.company_state;
+create policy company_state_select_own on public.company_state
+  for select to authenticated using (auth.uid() = user_id);
+
+drop policy if exists company_state_insert_own on public.company_state;
+create policy company_state_insert_own on public.company_state
+  for insert to authenticated with check (auth.uid() = user_id);
+
+drop policy if exists company_state_update_own on public.company_state;
+create policy company_state_update_own on public.company_state
+  for update to authenticated
+  using (auth.uid() = user_id) with check (auth.uid() = user_id);
