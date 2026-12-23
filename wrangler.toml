@@ -18,5 +18,5 @@ crons = ["30 3 * * *"]
 # Gemini via its OpenAI-compatible endpoint. Verify the current free
 # model name in Google AI Studio before relying on this default.
 LLM_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
-LLM_MODEL = "gemini-2.5-flash-lite"
+LLM_MODEL = "gemini-3.5-flash-lite"
 ALLOWED_ORIGIN = "https://siddhesh3586.github.io"

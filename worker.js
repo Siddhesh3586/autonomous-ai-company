@@ -15,7 +15,7 @@
  *                         bypasses RLS — treat like a root password)
  *   LLM_API_KEY           Gemini API key (Google AI Studio), or any
  *                         OpenAI-compatible provider key
- *   LLM_MODEL             optional, default "gemini-2.5-flash-lite"
+ *   LLM_MODEL             optional, default "gemini-3.5-flash-lite"
  *                         (verify current free model name in AI Studio)
  *   LLM_BASE_URL          optional, default Gemini OpenAI-compatible:
  *                         "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -325,7 +325,7 @@ function handleHealth(env) {
     service: SERVICE,
     phase: "Phase 2 backend (LLM agents + cron); frontend falls back to Phase 1 local engine when unconfigured",
     configured,
-    model: env.LLM_MODEL || "gemini-2.5-flash-lite",
+    model: env.LLM_MODEL || "gemini-3.5-flash-lite",
     time: new Date().toISOString(),
   });
 }
@@ -382,7 +382,7 @@ async function handleExecute(request, env) {
   const requested = Number(body.max_tokens) || 800;
   const maxTokens = Math.min(Math.max(1, requested), cap);
   const timeoutMs = Math.max(1000, Number(env.LLM_TIMEOUT_MS) || 30000);
-  const model = env.LLM_MODEL || "gemini-2.5-flash-lite";
+  const model = env.LLM_MODEL || "gemini-3.5-flash-lite";
   const baseUrl = (env.LLM_BASE_URL || "https://generativelanguage.googleapis.com/v1beta/openai").replace(/\/$/, "");
 
   const controller = new AbortController();

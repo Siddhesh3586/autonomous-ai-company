@@ -10,5 +10,5 @@
 window.APEX_CONFIG = {
   SUPABASE_URL: "https://ofqjocexqezmygicxazd.supabase.co",
   SUPABASE_PUBLISHABLE_KEY: "sb_publishable_Hw66_HsGu0qPT_NRLvg3sg_Y9A6Kiy8",
-  BACKEND_URL: ""
+  BACKEND_URL: "https://apexos-api.mahadiksiddheshbmx.workers.dev"
 };
