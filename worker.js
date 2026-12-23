@@ -164,6 +164,7 @@ async function supabaseRest(env, path, { method = "GET", body, prefer } = {}) {
   const res = await fetch(`${env.SUPABASE_URL.replace(/\/$/, "")}/rest/v1/${path}`, {
     method,
     headers,
+    signal: AbortSignal.timeout(12000),
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
@@ -219,6 +220,7 @@ async function authenticate(request, env) {
 
   const res = await fetch(`${env.SUPABASE_URL.replace(/\/$/, "")}/auth/v1/user`, {
     headers: { apikey: env.SUPABASE_SERVICE_KEY, Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(12000),
   });
   if (!res.ok) {
     const err = new Error("Invalid or expired access token");
@@ -229,10 +231,13 @@ async function authenticate(request, env) {
   const user = await res.json();
 
   let role = "employee";
-  const { data } = await supabaseRest(
+  let data = null;
+  try {
+    ({ data } = await supabaseRest(
     env,
     `profiles?id=eq.${encodeURIComponent(user.id)}&select=role,display_name`,
-  );
+    ));
+  } catch { data = null; }
   if (Array.isArray(data) && data[0] && ROLES.includes(data[0].role)) {
     role = data[0].role;
   }
@@ -381,7 +386,7 @@ async function handleExecute(request, env) {
   const cap = Math.max(1, Number(env.MAX_OUTPUT_TOKENS) || 2000);
   const requested = Number(body.max_tokens) || 800;
   const maxTokens = Math.min(Math.max(1, requested), cap);
-  const timeoutMs = Math.max(1000, Number(env.LLM_TIMEOUT_MS) || 30000);
+  const timeoutMs = Math.max(1000, Number(env.LLM_TIMEOUT_MS) || 25000);
   const model = env.LLM_MODEL || "gemini-3.5-flash-lite";
   const baseUrl = (env.LLM_BASE_URL || "https://generativelanguage.googleapis.com/v1beta/openai").replace(/\/$/, "");
 

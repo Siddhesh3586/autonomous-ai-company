@@ -473,7 +473,7 @@ async function backendExecute(role,prompt,context,employee){
   var resp;
   try{
     resp=await fetch(backendUrl()+"/api/agents/execute",{
-      method:"POST",
+      method:"POST",signal:AbortSignal.timeout(50000),
       headers:{"Content-Type":"application/json","Authorization":"Bearer "+session.access_token},
       body:JSON.stringify({role:role,task:prompt,prompt:prompt,context:context||companySummary(),
         employee:employee||{name:role==="ceo"?"AI CEO":role,title:role==="ceo"?"AI CEO":role}})});
