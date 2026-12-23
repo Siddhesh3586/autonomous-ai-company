@@ -1584,7 +1584,7 @@ function bindForms(){
   if(f)f.addEventListener("submit",async function(ev){ev.preventDefault();
     var objective=val("ceoObjective"); if(!objective)return;
     if(llmConnected()){
-      var btn=f.querySelector('button[type="submit"]');
+      var btn=ev.target.querySelector('button[type="submit"]');
       if(btn){btn.disabled=true;btn.textContent="AI CEO is planning…";}
       try{
         var ceoEmp=empByTitle("AI CEO");
