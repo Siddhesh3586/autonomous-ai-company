@@ -799,8 +799,8 @@ function viewCEO(){
       +taskListHTML(ts)+"</div>";
   }).join(""):emptyState("No plans yet","Enter a founder objective above and the local planner will build a department plan.");
   var llm=llmConnected();
-  var fallbackHTML=ui.ceoFallbackObjective
-    ?'<div class="panel" style="border-color:rgba(245,158,11,.5)"><h3>AI CEO could not run</h3><p class="small muted">'+esc(ui.ceoFallbackError||"")+'</p><div class="btn-row"><button class="btn btn-primary" data-action="ceo-local-fallback">Use local planner instead (labelled)</button></div></div>'
+  var fallbackHTML=(ui.ceoFallbackObjective||state.ceoLastError)
+    ?'<div class="panel" style="border-color:rgba(245,158,11,.5)"><h3>AI CEO could not run</h3><p class="small muted">'+esc(ui.ceoFallbackError||state.ceoLastError||"")+'</p><div class="btn-row"><button class="btn btn-primary" data-action="ceo-local-fallback">Use local planner instead (labelled)</button></div></div>'
     :"";
   var ceoPlansHTML=(state.ceoPlans&&state.ceoPlans.length)
     ?'<div class="section-head"><h3>CEO plan artifacts (LLM)</h3></div><div class="stack">'
@@ -1614,13 +1614,13 @@ function bindForms(){
           requestApproval("sensitive-plan","Sensitive steps in LLM plan "+planId,
             "The objective mentions delivery/publishing/invoicing/sending. Those steps need your approval. Objective: "+objective,planId);
         audit("AI CEO","LLM plan created",planId+" — "+parsed.length+" tasks ("+(res.model||"LLM")+")");
-        ui.ceoFallbackObjective=""; ui.ceoFallbackError="";
-        save();render();
+        ui.ceoFallbackObjective=""; ui.ceoFallbackError=""; state.ceoLastError="";
+        save();render(); window.scrollTo(0,0);
         toast("AI CEO plan "+planId+" ready"+(parsed.length?" with "+parsed.length+" task(s).":"."));
       }catch(err){
-        ui.ceoFallbackObjective=objective; ui.ceoFallbackError=err.message;
+        ui.ceoFallbackObjective=objective; ui.ceoFallbackError=err.message; state.ceoLastError=err.message;
         audit("AI CEO","LLM plan failed",err.message);
-        save();render();
+        save();render(); window.scrollTo(0,0);
         toast("AI CEO failed: "+err.message,"err");
       }
       return;
