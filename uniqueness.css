@@ -1,0 +1,21 @@
+/* UNIQUE IDENTITY: Enterprise Command Floor — graphite, copper, control-room panels. */
+:root{--bg:#11100e;--bg2:#171512;--panel:#1c1a16;--panel2:#24211b;--line:#3a3428;--line2:#574b34;--text:#f3ead9;--muted:#b8ab91;--faint:#8a7f68;--emerald:#d97706;--emerald2:#f5b544;--amber:#f5b544;--blue:#d6c7a8;--radius:4px;--shadow:0 14px 34px rgba(0,0,0,.45)}
+body{background:#11100e;background-image:linear-gradient(90deg,rgba(245,181,68,.035) 1px,transparent 1px);background-size:72px 100%}
+.brand-mark{border-radius:3px;background:#f5b544;color:#1c1405;box-shadow:4px 4px 0 #7c4a03}
+.pin-gate{background:#11100e;background-image:repeating-linear-gradient(0deg,transparent 0 46px,rgba(245,181,68,.05) 46px 47px)}
+.pin-card{border-radius:4px;border-top:6px solid #f5b544;background:#1c1a16;text-align:left}
+.pin-card .brand-mark{margin:0 0 14px}
+.pin-card h1{letter-spacing:.02em;text-transform:uppercase}
+.sidebar{background:#161410;border-right:3px solid #574b34}
+.sidebar-brand{border-bottom:1px dashed #574b34}
+.nav button,.nav a{border-radius:3px!important;border-left:3px solid transparent}
+.nav button:hover,.nav a:hover{border-left-color:#f5b544}
+.topbar{border-bottom:2px solid #574b34;background:#171512f2;backdrop-filter:none}
+.btn{border-radius:3px!important;text-transform:uppercase;letter-spacing:.05em;font-weight:800}
+.btn-primary{background:#f5b544!important;color:#1c1405!important;border-color:#f5b544!important}
+.card,.panel,.stat-card,.kpi,[class*="card"]{border-radius:4px}
+input,select,textarea{border-radius:3px!important;background:#12100d!important}
+.pill{border-radius:2px!important;text-transform:uppercase;letter-spacing:.06em}
+.honesty-bar{border-left:6px solid #f5b544;border-radius:0}
+@media(max-width:640px){.pin-card{padding:24px 18px}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
